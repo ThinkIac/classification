@@ -1,0 +1,9 @@
+{
+  "version": "1",
+  "tests": [
+    { "input": "corrija o bug e rode os testes", "expectedTools": ["run_shell"] },
+    { "input": "envie uma mensagem no whatsapp", "expectedTools": ["sendMessage"] },
+    { "input": "crie uma tarefa para amanhã", "expectedTools": ["createTask"] },
+    { "input": "talvez veja isso depois", "expectedAbstention": true }
+  ]
+}

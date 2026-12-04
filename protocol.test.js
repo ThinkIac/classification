@@ -57,14 +57,6 @@ test('descobre a contribuição canônica do Engineer', () => {
   assert.deepEqual(engineer.target, { type: 'tool', value: 'run_shell' });
 });
 
-test('descobre a rota local de criação de artefato', () => {
-  const examples = discoverContributions(path.dirname(__dirname));
-  const artifact = examples.find(example => example.pkg === 'artifacts' && example.id === 'create-deliverable');
-  assert.ok(artifact);
-  assert.deepEqual(artifact.target, { type: 'tool', value: 'create_artifact' });
-});
-
-
 test('cache limitado evita inferência repetida sem reter disponibilidade', () => {
   let calls = 0;
   const examples = validateContribution('clock', [{

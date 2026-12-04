@@ -19,7 +19,9 @@
       {
         "id": "openrouter-primary",
         "provider": "openrouter",
-        "api_keys": [],
+        "api_keys": [
+          "<SUA_API_KEY_AQUI>"
+        ],
         "model": "tencent/hy3:free",
         "embed_model": "openai/text-embedding-3-small",
         "weight": 1,
@@ -29,7 +31,9 @@
       {
         "id": "novita-primary",
         "provider": "custom",
-        "api_keys": [],
+        "api_keys": [
+          "YOUR_PROVIDER_API_KEY"
+        ],
         "model": "nex-agi/nex-n2-pro",
         "embed_model": "openai/text-embedding-3-small",
         "weight": 2,
@@ -64,7 +68,7 @@
     },
     "telegram": {
       "enabled": true,
-      "bot_token": "",
+      "bot_token": "YOUR_BOT_TOKEN",
       "monitor_groups": [],
       "authorized_chat_ids": [
         "6376439193"
@@ -78,20 +82,20 @@
     "base_url": "https://thinkiac.cloud",
     "google": {
       "client_id": "831924134570-5179pampmebfr4cksn5dt9s83ueat1cb.apps.googleusercontent.com",
-      "client_secret": ""
+      "client_secret": "YOUR_CLIENT_SECRET"
     },
     "github": {
       "client_id": "Ov23liA9A04Mc2IP2CmJ",
-      "client_secret": ""
+      "client_secret": "YOUR_CLIENT_SECRET"
     },
     "linkedin": {
       "client_id": "77iscl2wus9c30",
-      "client_secret": ""
+      "client_secret": "YOUR_CLIENT_SECRET"
     }
   },
   "evolution": {
     "api_url": "https://services-evolution-api.9wxvax.easypanel.host",
-    "api_key": ""
+    "api_key": "YOUR_EVOLUTION_API_KEY"
   },
   "mcp": {
     "servers": [

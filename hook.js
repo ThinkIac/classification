@@ -8,6 +8,7 @@ const { decideReactiveRefresh } = require('./reactive-policy');
 const { inferCapabilities } = require('./capability-profiles');
 const { getRouter } = require('./protocol-hooks');
 const { reconcileDecision } = require('./protocol');
+const { discoverExperts, routeTools } = require('./moe-router');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -32,7 +33,21 @@ const FEEDBACK_HISTORY = new Map();
 const MAX_FEEDBACK_HISTORY = 50;
 const SESSION_DECISIONS = new Map();
 const REACTIVE_RUNS = new Map();
+const MOE_DECISIONS = new Map();
 const AGENT_CONFIG = path.join(__dirname, '..', 'agent', 'agent.config.json');
+const PACKAGES_DIRECTORY = path.dirname(__dirname);
+let EXPERT_CATALOG = null;
+let EXPERT_CATALOG_AT = 0;
+
+function getExperts() {
+    if (!EXPERT_CATALOG || Date.now() - EXPERT_CATALOG_AT > 30_000) {
+        EXPERT_CATALOG = discoverExperts(PACKAGES_DIRECTORY, {
+            onInvalid: ({ package: packageName, error }) => $('classification:expert:invalid', { package: packageName, error: error.message }),
+        });
+        EXPERT_CATALOG_AT = Date.now();
+    }
+    return EXPERT_CATALOG;
+}
 
 function readConfig() {
     try { return JSON.parse(fs.readFileSync(AGENT_CONFIG, 'utf8')); } catch { return {}; }
@@ -217,12 +232,12 @@ function safeParseJSON(text) {
 }
 
 // ─── Registra feedback de execução de tool ─────────────────────────────────
-function recordToolFeedback(sessionId, toolName, used, succeeded, error, iteration) {
+function recordToolFeedback(sessionId, toolName, used, succeeded, error, iteration, attribution = []) {
     if (!FEEDBACK_HISTORY.has(sessionId)) {
         FEEDBACK_HISTORY.set(sessionId, []);
     }
     const history = FEEDBACK_HISTORY.get(sessionId);
-    history.push({ toolName, used, succeeded, error, timestamp: Date.now(), iteration });
+    history.push({ toolName, used, succeeded, error, timestamp: Date.now(), iteration, attribution });
 
     // Mantém tamanho máximo
     while (history.length > MAX_FEEDBACK_HISTORY) history.shift();
@@ -311,9 +326,33 @@ async function onAgentStart(args) {
         if (matrix?.guidance) args.experienceBlock = [args.experienceBlock, matrix.guidance].filter(Boolean).join('\n\n');
     } catch { /* pacote ausente ou falho: mantém classificação existente */ }
     const rankedNames = Array.isArray(matrix?.tools) ? matrix.tools.map(t => t.name) : [];
-    const rankedTools = rankedNames.length
+    const matrixRankedTools = rankedNames.length
         ? [...tools].sort((a, b) => (rankedNames.indexOf(a.name) < 0 ? Infinity : rankedNames.indexOf(a.name)) - (rankedNames.indexOf(b.name) < 0 ? Infinity : rankedNames.indexOf(b.name)))
         : tools;
+    const mode = approximation.MODES[level] || approximation.MODES.compact;
+    const moeConfig = readConfig().classification?.moe || {};
+    const moe = routeTools(message, matrixRankedTools, {
+        experts: getExperts(),
+        limit: mode.maxTools,
+        abstainLimit: Math.max(Number(moeConfig.abstainLimit) || 25, mode.maxTools),
+        topExperts: Number(moeConfig.topExperts) || 3,
+        threshold: Number.isFinite(moeConfig.threshold) ? moeConfig.threshold : undefined,
+        margin: Number.isFinite(moeConfig.margin) ? moeConfig.margin : undefined,
+    });
+    MOE_DECISIONS.set(sessionId, { attributions: moe.attributions, experts: moe.experts, startedAt: Date.now() });
+    const moeMode = ['assist', 'shadow', 'off'].includes(moeConfig.mode) ? moeConfig.mode : 'assist';
+    const legacyRankedTools = rankByRelevance(matrixRankedTools, message);
+    const rankedTools = moeMode === 'assist' ? moe.tools : legacyRankedTools;
+    if (moeMode === 'shadow') {
+        $('classification:moe:shadow', {
+            sessionId,
+            moeTop: moe.tools.slice(0, 10).map(tool => tool.name),
+            legacyTop: legacyRankedTools.slice(0, 10).map(tool => tool.name),
+            experts: moe.experts,
+            confidence: moe.confidence,
+            abstained: moe.abstained,
+        });
+    }
     const toolsHash = JSON.stringify(tools.map(t => ({ name: t.name, package: t.package, parameters: t.parameters, description: t.description, reach: t.reach }))) + '|' + level + '|' + rankedNames.join(',');
 
     const cacheKey = classificationCacheKey({ sessionId, message, toolsHash });
@@ -348,7 +387,7 @@ async function onAgentStart(args) {
     if (lastFeedback && shouldReclassify(sessionId, lastFeedback)) {
         prompt = buildFeedbackPrompt(message, tools, history.slice(-10), level);
     } else {
-        prompt = buildRouterPrompt(message, decisionRankedTools, level, rankedNames.length > 0);
+        prompt = buildRouterPrompt(message, decisionRankedTools, level, true);
     }
 
     const llmOptions = { prompt, requirements: approximation.MODES[level]?.modelRequirements };
@@ -386,6 +425,7 @@ async function onAgentStart(args) {
         decision: decision.recommendation ? { provider: decision.recommendation.rawProvider, confidence: decision.recommendation.confidence, mode: decision.mode } : null,
         capabilities: requiredCapability.capabilities,
         requiredToolNames: requiredCapability.tools,
+        moe: { mode: moeMode, experts: moe.experts, confidence: moe.confidence, abstained: moe.abstained, semanticUsed: moe.semanticUsed, latencyMs: moe.latencyMs },
     });
 
     args.selectedTools = filteredTools;
@@ -405,7 +445,9 @@ async function onToolEnd(args) {
         const succeeded = !is_error;
         const error = is_error ? (typeof result === 'string' ? result : 'Error') : null;
 
-        recordToolFeedback(sessionId, tool, used, succeeded, error, iteration);
+        const attribution = MOE_DECISIONS.get(sessionId)?.attributions?.[tool] || [];
+        recordToolFeedback(sessionId, tool, used, succeeded, error, iteration, attribution);
+        $('classification:expert:outcome', { sessionId, tool, succeeded, iteration, attribution });
         try {
             const observed = await $('matrix:observe', { sessionId, tool, is_error, result: { success: result?.success, is_error: result?.is_error } });
             if (observed?.matrix?.escalationRecommended) {
@@ -537,6 +579,17 @@ async function onAgentFinally(args) {
      */
     if (args?.sessionId) {
         for (const key of REACTIVE_RUNS.keys()) if (key.startsWith(`${args.sessionId}:`)) REACTIVE_RUNS.delete(key);
+        const decision = MOE_DECISIONS.get(args.sessionId);
+        if (decision) {
+            $('classification:task:outcome', {
+                sessionId: args.sessionId,
+                completed: args.completed ?? args.success ?? null,
+                error: args.error ? String(args.error) : null,
+                experts: decision.experts,
+                durationMs: Date.now() - decision.startedAt,
+            });
+            MOE_DECISIONS.delete(args.sessionId);
+        }
     }
     return args;
 }
